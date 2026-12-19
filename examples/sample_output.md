@@ -1,7 +1,7 @@
 # 输出示例片段（来自本次任务的实际输出）
 
 ```markdown
-### 14:34 · 张子奥
+### 14:34 · 聊天者
 
 你送外卖去了？
 
@@ -13,9 +13,9 @@
 
 下雨了
 
-> 引用 张子奥：哇不错呀
+> 引用 聊天者：哇不错呀
 
-### 14:53 · 张子奥
+### 14:53 · 聊天者
 
 你比我好
 
@@ -27,15 +27,15 @@
 
 > 译文：I may come across as somewhat indifferent, and if parents see this statement, I might face criticism too. However, I cannot say anything against my conscience.
 
-### 15:03 · 张子奥
+### 15:03 · 聊天者
 
 确实
 
 > 译文：indeed
 
-> **系统消息**（16:01）：张子奥 撤回了一条消息
+> **系统消息**（16:01）：聊天者 撤回了一条消息
 
-### 17:20 · 张子奥
+### 17:20 · 聊天者
 
 [视频 2:19]
 
