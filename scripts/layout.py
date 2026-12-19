@@ -106,6 +106,41 @@ def _runs_of_true(col, minlen=1):
 # ---------------------------------------------------------------------------
 # bubbles (and quote boxes)
 # ---------------------------------------------------------------------------
+def _split_by_inner_gap(raw_mask, rect, min_w=50, gap_min=24, low_frac=0.05):
+    """Split a rectangle where a full-height background gap divides it.
+
+    A floating UI pill on the same row (e.g. a "1 new messages" capsule) has
+    the same height as a bubble; its vertical bars get clustered together with
+    the bubble bars and merge both into one wide rectangle.  Inside a real
+    bubble every column is mostly fill or text pixels; in the gap between the
+    bubble and the pill the raw fill coverage is ~0.  Split at such inner gaps.
+    """
+    x0, x1, y0, y1 = rect
+    frac = raw_mask[y0:y1 + 1, x0:x1 + 1].mean(axis=0)
+    w = len(frac)
+    if w <= 2 * min_w:
+        return [rect]
+    low = frac < low_frac
+    d = np.diff(np.concatenate(([0], low.astype(np.int8), [0])))
+    starts = np.where(d == 1)[0]
+    ends = np.where(d == -1)[0]
+    cuts = []
+    for s, e in zip(starts, ends):
+        if e - s >= gap_min and s > 5 and e < w - 6:
+            cuts.append((int(s), int(e)))
+    if not cuts:
+        return [rect]
+    segs = []
+    cur = 0
+    for s, e in cuts:
+        if s - cur >= min_w:
+            segs.append([x0 + cur, x0 + s - 1, y0, y1])
+        cur = e
+    if w - cur >= min_w:
+        segs.append([x0 + cur, x1, y0, y1])
+    return segs if segs else [rect]
+
+
 def detect_bubbles(arr, theme=THEME, debug_bars=None):
     """Detect chat bubbles / quote boxes as [x0, x1, y0, y1] rectangles.
 
@@ -121,6 +156,7 @@ def detect_bubbles(arr, theme=THEME, debug_bars=None):
         lines).  Drop any rect >= 55 % covered by a larger rect.
     """
     mask = build_mask(arr, theme)
+    raw_mask = build_mask(arr, theme, k=0)
     X0, X1 = theme["x0"], theme["x1"]
     uf = _UF()
     meta = []
@@ -207,8 +243,12 @@ def detect_bubbles(arr, theme=THEME, debug_bars=None):
         if any(inter(r, k) >= 0.55 * area(r) for k in keep):
             continue
         keep.append(r)
-    keep.sort(key=lambda r: (r[2], r[0]))
-    return keep
+    # split rectangles that accidentally merged a same-row UI pill / second box
+    split = []
+    for r in keep:
+        split.extend(_split_by_inner_gap(raw_mask, r))
+    split.sort(key=lambda r: (r[2], r[0]))
+    return split
 
 
 # ---------------------------------------------------------------------------
@@ -293,7 +333,10 @@ def find_image_regions(arr, bubbles, times, theme=THEME):
     for (x0, x1, y0, y1) in list(bubbles) + list(times):
         covered[max(0, y0 - 14):y1 + 15] = True
     cnt = content.sum(1)
-    ys = np.where((cnt > 20) & (~covered))[0]
+    # Image rows are dense (most columns are content); the gap between two
+    # stacked images only contains background wallpaper (~20 content columns).
+    row_min = theme.get("image_row_min", 60)
+    ys = np.where((cnt > row_min) & (~covered))[0]
     segs = []
     if len(ys):
         s = p = ys[0]
@@ -305,6 +348,21 @@ def find_image_regions(arr, bubbles, times, theme=THEME):
             p = y
         if p - s >= 80:
             segs.append((int(s), int(p)))
+    # A band can be split by a small spurious bubble detected inside an image
+    # (e.g. a few grey text pixels read as a tiny bubble).  Merge neighbouring
+    # content bands when the rows between them are covered by such a bubble
+    # and the gap is small; two genuinely separate images have an uncovered
+    # background gap and stay separate.
+    merged = []
+    for (s, e) in segs:
+        if merged:
+            ps, pe = merged[-1]
+            gap = s - pe - 1
+            if 0 < gap <= 120 and covered[pe + 1:s].mean() >= 0.8:
+                merged[-1] = (ps, e)
+                continue
+        merged.append((s, e))
+    segs = merged
     out = []
     for (y0, y1) in segs:
         h = y1 - y0 + 1

@@ -43,8 +43,12 @@ python scripts\chat_pipeline.py `
 - 只重做合并/输出（秒级）：追加 `--stages assemble`
 - 只重做检测：`--stages detect`；只重跑 OCR：`--stages ocr --force`
 - 调试叠加图：`--debug`（写到 `<work-dir>/debug_*.png`，红=气泡/引用，青=时间条，绿=图片）
-- 默认工作目录 `<out-dir>/.chat_ocr_work`，含 `layout.json`、`raw.json`、`validation.json`
+- 默认工作目录 `<out-dir>/.chat_ocr_work`，含 `layout.json`、`raw.json`、`cache_meta.json`、`validation.json`
 - 输出：`<out-dir>/聊天记录_<contact>_<date>.md` 与 `.json`
+- OCR 缓存按文件名 + 大小 + mtime 判定；截图同名覆盖更新会自动重跑该图，无需 `--force`
+- 同一行的悬浮 UI（如 `1 new messages`）会按填充断口与气泡拆开，并在组装时丢弃
+- 引用图片的引用框 OCR 无文字时，`quote.content` 记为 `[图片]`
+- 相邻重复校验只比较文本消息（连续两张不同图片都显示 `[图片]` 不算重复）
 
 ## 适配
 

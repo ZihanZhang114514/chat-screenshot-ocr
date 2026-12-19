@@ -68,7 +68,12 @@ def parse_quote(text, label_map):
             '', content)
         content = re.sub(r'\s*([，。？！、；：])\s*', r'\1', content)
         label = label or ''
-        return {'speaker_raw': label, 'speaker': label_map.get(label, label), 'content': content.strip()}
+        content = content.strip()
+        if not content:
+            # A quote of an image/sticker shows just "<name>：" plus a thumbnail;
+            # OCR yields no text for the thumbnail.
+            content = '[图片]'
+        return {'speaker_raw': label, 'speaker': label_map.get(label, label), 'content': content}
     return {'speaker_raw': '', 'speaker': '', 'content': t}
 
 
@@ -130,6 +135,11 @@ def build_events(items, cfg):
                 and cjk_ratio(last_msg.get('content', '')) > 0.4
                 and rect[2] - last_msg['rect'][3] < 260):
             last_msg['translation'] = text
+            continue
+        # Non-green, non-quote boxes that start far to the right are floating UI
+        # elements (e.g. the "1 new messages" pill) or unparsed cards, never an
+        # incoming bubble (which starts at the left edge next to the avatar).
+        if not it.get('green') and rect[0] > 300:
             continue
         speaker = cfg['me'] if it.get('green') else cfg['contact']
         ev = {'type': 'text', 'speaker': speaker, 'content': text, 'rect': rect}
@@ -331,9 +341,12 @@ def validate(messages):
         'message_count': len(messages),
         'empty_contents': [m['index'] for m in messages if not str(m.get('content', '')).strip()],
         'time_monotonic': all(times[i] <= times[i + 1] for i in range(len(times) - 1)),
+        # only real text can be a duplicated message; consecutive distinct
+        # images all read "[图片]" and are not duplicates
         'adjacent_duplicates': [
             messages[i - 1]['index'] for i in range(1, len(messages))
-            if messages[i]['content'] == messages[i - 1]['content']
+            if messages[i]['type'] == 'text' and messages[i - 1]['type'] == 'text'
+            and messages[i]['content'] == messages[i - 1]['content']
             and messages[i].get('speaker') == messages[i - 1].get('speaker')
         ],
         'quotes': sum(1 for m in messages if m.get('quote')),

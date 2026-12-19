@@ -1,6 +1,6 @@
 ---
 name: chat-screenshot-ocr
-description: Transcribe long chat screenshots (tested on WeChat dark mode, 1080×20000 px JPGs, 7 images = 680 messages) into one merged Markdown + JSON transcript with speaker, inherited timestamp, quoted replies, translations, image/video placeholders and a 撤回 system notice. Ships a reusable Python pipeline: wallpaper-resistant bubble/time-pill/image-region geometry detection, RapidOCR line-cleanup (fixes phantom characters from overlapping OCR boxes), overlap dedupe across scroll captures, and validation checks. Use when the user gives a folder of chat screenshots and asks for speaker/time/content text extraction, or asks to repair/extend such an OCR pipeline.
+description: "Transcribe long chat screenshots (tested on WeChat dark mode, 1080×20000 px JPGs, 7 images = 680 messages) into one merged Markdown + JSON transcript with speaker, inherited timestamp, quoted replies, translations, image/video placeholders and a 撤回 system notice. Ships a reusable Python pipeline: wallpaper-resistant bubble/time-pill/image-region geometry detection, RapidOCR line-cleanup (fixes phantom characters from overlapping OCR boxes), overlap dedupe across scroll captures, and validation checks. Use when the user gives a folder of chat screenshots and asks for speaker/time/content text extraction, or asks to repair/extend such an OCR pipeline."
 whenToUse: A folder of long phone chat screenshots (WeChat/QQ-like, usually dark theme) must be converted to readable text (Markdown + JSON) with speakers and times; or an existing screenshot-to-chat pipeline produces wrong speakers, duplicated messages, missing bubbles/timestamps, or garbage OCR characters at line breaks.
 ---
 
@@ -65,21 +65,36 @@ powershell -File "$skill\scripts\install_rapidocr.ps1" -Python $py
    同 y 范围（±8px）的边条聚成一簇，取 `min x0 / max x1` 即气泡矩形。最后丢弃被更大矩形覆盖 ≥55% 的碎片。
 3. **时间条单独检测**（`detect_times`）：时间条太矮，k=5 腐蚀后边条只剩 1–2 px，会全部漏掉。
    改用 k=2、x∈[420,660]、bbox 宽 70–130 高 28–80、中心 540±35、填充占比>0.25。
-4. **图片/视频区域**（`find_image_regions`）：先按已检出气泡/时间条把行标为 covered（上下扩 14px）；
-   未覆盖行里统计“内容像素”（饱和色 或 亮度>140 或 18–78 低饱和）；连续成带（高≥80）；
-   带内取密度 >30% 高度的最大连续列簇作为 x 范围；水平中心>540 → 右侧（outgoing），否则左侧。
+4. **图片/视频区域**（`find_image_regions`，在 OCR 之后调用）：先按已检出气泡/时间条把行标为 covered（上下扩 14px）；
+   未覆盖行里统计“内容像素”（饱和色 或 亮度>140 或 18–78 低饱和），行内容像素 >60（`image_row_min`）才算图片行；
+   连续成带（高≥80）；带内取密度 >30% 高度的最大连续列簇作为 x 范围；水平中心>540 → 右侧（outgoing），否则左侧。
+   相邻影像带若被小气泡覆盖的缺口≤120px 会被合并；图片间的背景缺口（未被 covered）不合并，因此能切开上下叠放的多张图。
    视频时长从右下角 170×75 区域 OCR 出 `\d{1,2}:\d{2}` 判断。
+   **为什么必须在 OCR 后重新检测**：截图内部若出现大块深灰 UI 面板，气泡检测可能把它当成一个“空气泡”（OCR 无文字而被丢弃），
+   但其矩形仍会遮蔽图片行 → 图片被漏检；改用 OCR 后保留下来的气泡作为 covered 才能检出这种图片。
 5. 调试：`--debug` 写 `debug_*.png`（红=气泡/引用，青=时间条，绿=图片区域）。多花 1 分钟看叠加图，能省很多返工。
+6. 同一行多个独立元素（如气泡 + 悬浮的 `1 new messages` 胶囊）会先被竖条法合成一个宽框，
+   再由 `_split_by_inner_gap()` 按原始掩膜的纵向低填充断口拆开；正常气泡（含引用图片框）内部不会出现这种断口。
 
 ### 踩过的坑
 - **壁纸伪影**：不腐蚀时，壁纸大字的抗锯齿边缘会在每条笔画轮廓上产生薄条，被误当气泡边，输出成百上千个细长假框。
 - **union 条件太松**：只按“重叠≥55%”合并竖段时，气泡左边条（长）会和气泡顶部留白带（短）合并，整个气泡变成超宽组件被过滤，
   表现为“气泡几乎全没检出，只剩文字行底部的碎片”。必须加长度相似：`|l1-l2| <= max(10, 25% * max)`。
 - **气泡内部假框**：多行气泡的行间隙、字间留白会形成短条，聚成看似合法的矩形；用包含面积过滤（≥55%）才干净，不能只靠尺寸阈值。
+- **同一行悬浮 UI 与气泡合并**：滚动等待时出现的 “1 new messages” 胶囊与气泡同高，其竖条会和气泡边条聚成一簇，
+  得到把两者都包进来的超宽矩形，OCR 会在行尾多读一个 `1`（如 `还让他分析了一下1`）。
+  `detect_bubbles()` 在 containment 过滤后调用 `_split_by_inner_gap()`：用原始掩膜逐列算填充覆盖率，
+  在矩形内部找覆盖率 <5% 且宽度 ≥24px 的纵向断口并切开；拆出的右侧非绿盒子（x0>300）在 assemble 中按 UI 丢弃。
+  引用图片的引用框里缩略图上下仍有填充，不会触发该拆分。
 - **窄气泡**：最小宽度设 90 会漏掉只有“？”的绿气泡（宽约 80）。把下限降到 50。
 - **底部输入栏**：截图常把微信输入栏一起截进来（`Hold to convert to text`，灰色大圆角条），会被当成气泡/图片。
   气泡满足 `y0 > H-235` 丢弃；图片区域满足 `y1 > H-250 且 宽/高 > 3` 丢弃；OCR 文本为空的也丢。
 - **时间条不是能被气泡检测捡到的**：必须独立检测；曾出现 14:57、15:03、17:20、20:35 等被漏，用“未覆盖内容扫描”才发现。
+- **暗色截图里的“气泡”**：截图图片内部深灰面板可能被当成大气泡，若 OCR 为空会被丢弃，但旧流程里它已覆盖行 → 图片漏检；
+  新流程在 OCR 后用有效气泡重算图片区域，并合并被小气泡（如误读出的单字“配”）隔开的同一张图片带。
+- **连续叠放的图片**：一张截图里连续发多张图时，每张之间的背景缺口很窄（可能只有 20–30 行，且偶有 1–2 行亮像素）。
+  当前用行内容阈值+覆盖缺口合并来切分，效果比旧版好但仍可能把 2 张以上相邻贴图合并成 1 个 `[图片]`（本数据 4 张表情被表示成 2 个），
+  需要精确到每张时可增加“头像锚点”切分或人工核对。
 - **长图内存**：`Image.MAX_IMAGE_PIXELS = None`；整图 `np.asarray` 约 60 MB，可接受。
 
 ## 说话人与引用（assemble.build_events）
@@ -96,6 +111,9 @@ powershell -File "$skill\scripts\install_rapidocr.ps1" -Python $py
   不要按“x0 较小就挂给下面的左侧气泡”判断（多数 x0=177 的长引用框其实属于上面的长绿气泡）。
   曾因此把十几条引用错挂、连带把引用文本误当普通消息重复输出。极少数语义错位（本数据里“日本”那条）属于原 UI/引用内容本身的歧义，保持结构一致即可。
 - 引用文本合并成一行（保留发言人间隔规范），中文之间空格去掉；系统消息要在引用识别之前判断。
+- **引用图片**：引用框里只有 `<姓名>：` + 图片缩略图时 OCR 内容为空，`parse_quote()` 会在内容为空时填 `[图片]`
+  （否则 JSON 里出现空引用）。引用框元素若 OCR 没认出标签（非绿、x0>300 的灰盒），会被当作 UI/未知卡片丢弃而不是幽灵消息。
+- **悬浮 UI**：拆出的 `1 new messages` 胶囊等非绿、x0>300 的盒子在 `build_events()` 里直接跳过；真实左侧气泡 x0≈174。
 
 ## OCR（ocr_lines.py + 选型）
 
@@ -121,6 +139,8 @@ powershell -File "$skill\scripts\install_rapidocr.ps1" -Python $py
 - 一个气泡 OCR 结果为空直接丢（如输入栏被识别出的空气泡）。
 - 性能：7 张图约 900 个气泡裁剪，RapidOCR CPU 端到端约 8–12 分钟；`raw.json` 每张图增量缓存，
   调整合并/引用/输出逻辑时只跑 `--stages assemble`（秒级）。
+- 缓存失效：`cache_meta.json` 记录每张图的 `size + mtime_ns + 版本号 v`（当前 v=2），截图被同名覆盖或检测逻辑升级会自动重跑 OCR；
+  旧版本工作目录没有 `cache_meta.json`（或版本号不同）时会当作未命中重算一次。
 
 ## 跨截图合并（assemble.merge_events）
 
@@ -131,6 +151,7 @@ powershell -File "$skill\scripts\install_rapidocr.ps1" -Python $py
   否则会匹配失败（本数据 4→5 边界曾报 overlap 0）。匹配成功后用后一张的完整版本**替换**前一张对应的消息（保留前图坐标），
   再丢掉后一张被匹配的前缀以及它们之前的时间条。
 - 合并后校验：不得有空内容、相邻重复、时间倒退；标题 `###` 数 = 消息数 − 系统消息数。
+  相邻重复只比较 `type=text` 的消息——连续发的不同图片都占位为 `[图片]`，不算重复（曾误报 105/369）。
 
 ## 时间
 
@@ -177,7 +198,8 @@ JSON（`聊天记录_<contact>_<date>.json`）：
 - `--alias raw=canonical` 可重复传入；说话人规范名用 `--me` / `--contact`。
 - 非 1080 宽：按比例缩 `x` 范围/阈值（坐标阈值是像素，不是比例）。
 - 本工具链只验证过“深色微信、单聊、文件名 ISO 时间戳”的组合；群聊（多人左右分布）需要扩展说话人识别。
-- 已知限制：引用归属按布局经验；OCR 仍有少量错字（如专有名词、口语词）；图片内部文字不识别；跨天时间条带日期词未解析。
+- 已知限制：引用归属按布局经验；OCR 仍有少量错字（如专有名词、口语词）；图片内部文字不识别；跨天时间条带日期词未解析；
+  连续多张图片可能被合并成一个图片占位（本数据 4 张表情 → 2 个占位）。
 
 ## 安装为 DSH skill（可选）
 

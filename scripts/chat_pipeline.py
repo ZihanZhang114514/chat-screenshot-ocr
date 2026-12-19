@@ -87,13 +87,29 @@ def run_detect(files, img_dir, work_dir, theme, debug):
     return out
 
 
+CACHE_VERSION = 2  # bump when layout/image-detection logic changes
+
+
+def _file_sig(path):
+    st = os.stat(path)
+    return {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "v": CACHE_VERSION}
+
+
 def run_ocr(files, img_dir, work_dir, layout_data, theme, force):
     raw_path = os.path.join(work_dir, "raw.json")
+    meta_path = os.path.join(work_dir, "cache_meta.json")
     raw = {}
+    cache_meta = {}
     if os.path.exists(raw_path) and not force:
         raw = json.load(open(raw_path, encoding="utf-8"))
+    if os.path.exists(meta_path):
+        try:
+            cache_meta = json.load(open(meta_path, encoding="utf-8"))
+        except Exception:
+            cache_meta = {}
     for name in files:
-        if name in raw and not force:
+        sig = _file_sig(os.path.join(img_dir, name))
+        if name in raw and not force and cache_meta.get(name) == sig:
             print("ocr   ", name, "cached", flush=True)
             continue
         t0 = time.time()
@@ -121,7 +137,11 @@ def run_ocr(files, img_dir, work_dir, layout_data, theme, force):
             t = "".join(r[2].strip() for r in res)
             if t:
                 items.append({"kind": "time", "rect": rect, "text": t})
-        for it in ld["images"]:
+        # Image regions are detected AFTER OCR so that an empty spurious "bubble"
+        # inside a screenshot (dark UI panel) does not cover the image and hide it.
+        bubble_rects = [it["rect"] for it in items if it["kind"] == "bubble"]
+        time_rects = [it["rect"] for it in items if it["kind"] == "time"]
+        for it in layout.find_image_regions(arr, bubble_rects, time_rects, theme):
             x0, x1, y0, y1 = it["rect"]
             w, h = x1 - x0 + 1, y1 - y0 + 1
             dur = ""
@@ -133,7 +153,9 @@ def run_ocr(files, img_dir, work_dir, layout_data, theme, force):
             items.append({"kind": "image", "rect": it["rect"], "speaker": it["speaker"], "duration": dur})
         items.sort(key=lambda d: (d["rect"][2], d["rect"][0]))
         raw[name] = items
+        cache_meta[name] = sig
         json.dump(raw, open(raw_path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+        json.dump(cache_meta, open(meta_path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
         print("ocr   ", name, len(items), "items in %.1fs" % (time.time() - t0), flush=True)
     return raw
 
