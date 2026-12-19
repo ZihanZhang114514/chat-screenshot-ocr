@@ -1,0 +1,7 @@
+# test with python 3.12 / Windows
+# Install into a local folder instead of the global env:
+#   pip install --target .libs -i https://pypi.org/simple rapidocr-onnxruntime
+# (rapidocr-onnxruntime pulls in numpy, Pillow, onnxruntime, opencv-python, shapely, ...)
+rapidocr-onnxruntime>=1.4.4
+numpy
+Pillow
